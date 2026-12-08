@@ -76,7 +76,7 @@ static void SendBinaryResponse(int clientSock, const char* contentType, const vo
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n"
-        "Cache-Control: max-age=3600\r\n"
+        "Cache-Control: no-store\r\n"
         "Connection: close\r\n\r\n",
         contentType, dataLen);
     send(clientSock, header, headerLen, 0);
@@ -106,6 +106,148 @@ static const char* GetGradeInfo(int32_t grade, const char** outColor) {
         case 4: *outColor = "#cd7f32"; return "BRONZE";
         default: *outColor = "#6e7681"; return "TROPHY";
     }
+}
+
+static bool LookupHiddenTrophyFromTrp(int32_t id, int32_t* outGrade, char* outName, size_t nameMax, char* outDesc, size_t descMax) {
+    static char trpBuf[262144];
+    static size_t trpLen = 0;
+    static int32_t cachedCtx = -2;
+
+    int32_t ctx = __atomic_load_n(&g_context, __ATOMIC_SEQ_CST);
+    if (ctx != cachedCtx) {
+        cachedCtx = ctx;
+        trpLen = 0;
+        FILE* f = fopen("/app0/sce_sys/trophy/trophy00.trp", "rb");
+        if (!f) f = fopen("/app0/sce_sys/trophy/TROPHY00.TRP", "rb");
+        if (f) {
+            trpLen = fread(trpBuf, 1, sizeof(trpBuf) - 1, f);
+            trpBuf[trpLen] = '\0';
+            fclose(f);
+        }
+    }
+
+    if (trpLen == 0) return false;
+
+    char needle[32];
+    snprintf(needle, sizeof(needle), "id=\"%03d\"", id);
+
+    const char* p = trpBuf;
+    const char* end = trpBuf + trpLen;
+    while (p < end) {
+        const char* found = (const char*)memmem(p, end - p, needle, strlen(needle));
+        if (!found) return false;
+
+        const char* tagStart = found;
+        while (tagStart > trpBuf && *tagStart != '<') tagStart--;
+        if (strncmp(tagStart, "<trophy", 7) == 0) {
+            const char* tagEnd = strchr(found, '>');
+            const char* closeTrophy = strstr(found, "</trophy>");
+            if (tagEnd && closeTrophy && tagEnd < closeTrophy) {
+                const char* ttype = strstr(tagStart, "ttype=\"");
+                if (ttype && ttype < tagEnd) {
+                    switch (ttype[7]) {
+                        case 'P': *outGrade = 1; break;
+                        case 'G': *outGrade = 2; break;
+                        case 'S': *outGrade = 3; break;
+                        case 'B': *outGrade = 4; break;
+                    }
+                }
+
+                const char* nStart = strstr(tagEnd, "<name>");
+                const char* nEnd = nStart ? strstr(nStart + 6, "</name>") : NULL;
+                if (nStart && nEnd && nEnd < closeTrophy) {
+                    size_t len = (size_t)(nEnd - (nStart + 6));
+                    if (len >= nameMax) len = nameMax - 1;
+                    memcpy(outName, nStart + 6, len);
+                    outName[len] = '\0';
+                }
+
+                const char* dStart = strstr(tagEnd, "<detail>");
+                const char* dEnd = dStart ? strstr(dStart + 8, "</detail>") : NULL;
+                if (dStart && dEnd && dEnd < closeTrophy) {
+                    size_t len = (size_t)(dEnd - (dStart + 8));
+                    if (len >= descMax) len = descMax - 1;
+                    memcpy(outDesc, dStart + 8, len);
+                    outDesc[len] = '\0';
+                }
+                return (outName[0] != '\0');
+            }
+        }
+        p = found + strlen(needle);
+    }
+    return false;
+}
+
+static bool LookupHiddenTrophyFromTrp(int32_t id, int32_t* outGrade, char* outName, size_t nameMax, char* outDesc, size_t descMax) {
+    static char trpBuf[262144];
+    static size_t trpLen = 0;
+    static int32_t cachedCtx = -2;
+
+    int32_t ctx = __atomic_load_n(&g_context, __ATOMIC_SEQ_CST);
+    if (ctx != cachedCtx) {
+        cachedCtx = ctx;
+        trpLen = 0;
+        FILE* f = fopen("/app0/sce_sys/trophy/trophy00.trp", "rb");
+        if (!f) f = fopen("/app0/sce_sys/trophy/TROPHY00.TRP", "rb");
+        if (f) {
+            trpLen = fread(trpBuf, 1, sizeof(trpBuf) - 1, f);
+            trpBuf[trpLen] = '\0';
+            fclose(f);
+        }
+    }
+
+    if (trpLen == 0) return false;
+
+    char needle[32];
+    snprintf(needle, sizeof(needle), "id=\"%03d\"", id);
+
+    // Search for the matching <trophy id="00X" ...> tag inside the TRP's embedded XML
+    const char* p = trpBuf;
+    const char* end = trpBuf + trpLen;
+    while (p < end) {
+        const char* found = (const char*)memmem(p, end - p, needle, strlen(needle));
+        if (!found) return false;
+
+        // Walk backward to the opening '<trophy' tag
+        const char* tagStart = found;
+        while (tagStart > trpBuf && *tagStart != '<') tagStart--;
+        if (strncmp(tagStart, "<trophy", 7) == 0) {
+            const char* tagEnd = strchr(found, '>');
+            const char* closeTrophy = strstr(found, "</trophy>");
+            if (tagEnd && closeTrophy && tagEnd < closeTrophy) {
+                const char* ttype = strstr(tagStart, "ttype=\"");
+                if (ttype && ttype < tagEnd) {
+                    switch (ttype[7]) {
+                        case 'P': *outGrade = 1; break;
+                        case 'G': *outGrade = 2; break;
+                        case 'S': *outGrade = 3; break;
+                        case 'B': *outGrade = 4; break;
+                    }
+                }
+
+                const char* nStart = strstr(tagEnd, "<name>");
+                const char* nEnd = nStart ? strstr(nStart + 6, "</name>") : NULL;
+                if (nStart && nEnd && nEnd < closeTrophy) {
+                    size_t len = (size_t)(nEnd - (nStart + 6));
+                    if (len >= nameMax) len = nameMax - 1;
+                    memcpy(outName, nStart + 6, len);
+                    outName[len] = '\0';
+                }
+
+                const char* dStart = strstr(tagEnd, "<detail>");
+                const char* dEnd = dStart ? strstr(dStart + 8, "</detail>") : NULL;
+                if (dStart && dEnd && dEnd < closeTrophy) {
+                    size_t len = (size_t)(dEnd - (dStart + 8));
+                    if (len >= descMax) len = descMax - 1;
+                    memcpy(outDesc, dStart + 8, len);
+                    outDesc[len] = '\0';
+                }
+                return (outName[0] != '\0');
+            }
+        }
+        p = found + strlen(needle);
+    }
+    return false;
 }
 
 static int UnlockTrophyList(int32_t ctx, const bool* selected, bool unlockAll) {
@@ -262,6 +404,16 @@ void HandleHttpClient(int clientSock) {
                 char rawDesc[1024];
                 ExtractTrophyStrings(&details, rawName, sizeof(rawName), rawDesc, sizeof(rawDesc));
 
+                if (rawName[0] == '\0') {
+                    LookupHiddenTrophyFromTrp(i, &details.trophyGrade, rawName, sizeof(rawName), rawDesc, sizeof(rawDesc));
+                    gradeLabel = GetGradeInfo(details.trophyGrade, &gradeColor);
+                }
+
+                if (rawName[0] == '\0') {
+                    LookupHiddenTrophyFromTrp(i, &details.trophyGrade, rawName, sizeof(rawName), rawDesc, sizeof(rawDesc));
+                    gradeLabel = GetGradeInfo(details.trophyGrade, &gradeColor);
+                }
+
                 if (rawName[0] != '\0') {
                     HtmlEscape(rawName, safeName, sizeof(safeName));
                 } else {
@@ -283,12 +435,16 @@ void HandleHttpClient(int clientSock) {
                     "<label class='card %s' data-state='%s'>"
                     "<input type='checkbox' class='cb' value='%d' %s>"
                     "<div class='cup' style='border-color:%s;'>"
-                    "<img src='/icon?id=%d' style='width:100%%;height:100%%;object-fit:cover;border-radius:8px;' loading='lazy'>"
+                    "<img class='tico' data-src='/icon?id=%d&ctx=%d' style='width:100%%;height:100%%;object-fit:cover;border-radius:8px;'>"
                     "</div>"
-                    "<div class='meta'><div class='top'><span class='title'>%s <span style='display:inline-flex;align-items:center;gap:3px;color:%s;font-size:11px;font-weight:bold;vertical-align:middle;'><svg width='13' height='13' viewBox='0 0 24 24' fill='currentColor'><path d='M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z'/></svg>%s</span></span>%s</div>"
-                    "<div class='desc'>%s</div></div></label>",
+                    "<div class='meta'><div class='title'>%s</div><div class='desc'>%s</div></div>"
+                    "<div style='display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:56px;color:%s;flex-shrink:0;'>"
+                    "<svg width='24' height='24' viewBox='0 0 24 24' fill='currentColor'><path d='M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94.63 1.5 1.98 2.63 3.61 2.96V19H7v2h10v-2h-4v-3.1c1.63-.33 2.98-1.46 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z'/></svg>"
+                    "<span style='font-size:9px;font-weight:bold;letter-spacing:0.4px;'>%s</span>%s"
+                    "</div></label>",
                     stateClass, stateClass, i, (i == 0 || data.unlocked) ? "disabled" : "",
-                    gradeColor, i, safeName, gradeColor, gradeLabel, statusTag, safeDesc);
+                    gradeColor, i, ctx, safeName, safeDesc, gradeColor, gradeLabel, statusTag);
+
             } else {
                 if (++consecutiveMisses >= 3) break;
             }
@@ -350,6 +506,7 @@ void HandleHttpClient(int clientSock) {
         "function go(){const s=[...document.querySelectorAll('.cb:checked')].map(c=>c.value);"
         "if(!s.length){alert('Tick at least one locked trophy!');return;}location.href='/unlock?ids='+s.join(',');}"
         "function flt(m){document.querySelectorAll('.card').forEach(c=>{c.style.display=(m==='all'||c.dataset.state===m)?'flex':'none';});}"
+        "(async()=>{for(const img of document.querySelectorAll('.tico')){await new Promise(r=>{img.onload=img.onerror=r;img.src=img.dataset.src;});}})();"
         "</script></body></html>",
         pct, (ctx != TROPHY_INVALID_CONTEXT) ? "Game Connected" : "Waiting for Game",
         unlockedCount, totalCount, pct, totalCount, totalCount - unlockedCount, unlockedCount, rows);
