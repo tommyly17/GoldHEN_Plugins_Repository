@@ -67,6 +67,20 @@ typedef struct {
 } Ps4TrophyData;
 
 typedef int32_t (*GetTrophyInfoFn)(int32_t ctx, int32_t handle, int32_t trophyId, Ps4TrophyDetails* details, Ps4TrophyData* data);
+typedef int32_t (*GetTrophyIconFn)(int32_t ctx, int32_t handle, int32_t trophyId, void* buffer, size_t* size);
+
+static void SendBinaryResponse(int clientSock, const char* contentType, const void* data, size_t dataLen) {
+    char header[512];
+    int headerLen = snprintf(header, sizeof(header),
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %zu\r\n"
+        "Cache-Control: max-age=3600\r\n"
+        "Connection: close\r\n\r\n",
+        contentType, dataLen);
+    send(clientSock, header, headerLen, 0);
+    send(clientSock, data, dataLen, 0);
+}
 
 static void HtmlEscape(const char* src, char* dst, size_t maxLen) {
     size_t j = 0;
@@ -127,6 +141,9 @@ static void SendHttpResponse(int clientSock, const char* status, const char* bod
 }
 
 void HandleHttpClient(int clientSock) {
+    struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
+    setsockopt(clientSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
     char req[4096];
     int received = recv(clientSock, req, sizeof(req) - 1, 0);
     if (received <= 0) {
@@ -136,6 +153,35 @@ void HandleHttpClient(int clientSock) {
     req[received] = '\0';
 
     int32_t ctx = __atomic_load_n(&g_context, __ATOMIC_SEQ_CST);
+
+    if (strncmp(req, "GET /icon?", 10) == 0) {
+        int id = 0;
+        char* idParam = strstr(req, "id=");
+        if (idParam) id = atoi(idParam + 3);
+
+        int32_t myHandle = TROPHY_INVALID_HANDLE;
+        if (ctx != TROPHY_INVALID_CONTEXT && id >= 0 && id < MAX_TROPHY_SCAN && sceNpTrophyCreateHandle(&myHandle) >= 0) {
+            GetTrophyIconFn getIconFn = (GetTrophyIconFn)(void*)sceNpTrophyGetTrophyIcon;
+            size_t iconSize = 0;
+            if (getIconFn(ctx, myHandle, id, NULL, &iconSize) >= 0 && iconSize > 0 && iconSize <= 262144) {
+                void* pngBuf = malloc(iconSize);
+                if (pngBuf != NULL) {
+                    if (getIconFn(ctx, myHandle, id, pngBuf, &iconSize) >= 0) {
+                        SendBinaryResponse(clientSock, "image/png", pngBuf, iconSize);
+                        free(pngBuf);
+                        sceNpTrophyDestroyHandle(myHandle);
+                        close(clientSock);
+                        return;
+                    }
+                    free(pngBuf);
+                }
+            }
+            sceNpTrophyDestroyHandle(myHandle);
+        }
+        SendHttpResponse(clientSock, "404 Not Found", "");
+        close(clientSock);
+        return;
+    }
 
     if (strncmp(req, "GET /unlock?", 12) == 0) {
         if (ctx == TROPHY_INVALID_CONTEXT) {
@@ -194,6 +240,7 @@ void HandleHttpClient(int clientSock) {
     char safeDesc[1200];
 
         GetTrophyInfoFn getInfoFn = (GetTrophyInfoFn)(void*)sceNpTrophyGetTrophyInfo;
+    int consecutiveMisses = 0;
 
     if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
         for (int32_t i = 0; i < MAX_TROPHY_SCAN && rpos < (int)(sizeof(rows) - 2048); i++) {
@@ -203,6 +250,7 @@ void HandleHttpClient(int clientSock) {
             data.size = sizeof(data);
 
             if (getInfoFn(ctx, myHandle, i, &details, &data) >= 0) {
+                consecutiveMisses = 0;
                 totalCount++;
                 if (data.unlocked) unlockedCount++;
 
@@ -233,11 +281,15 @@ void HandleHttpClient(int clientSock) {
                 rpos += snprintf(rows + rpos, sizeof(rows) - rpos,
                     "<label class='card %s' data-state='%s'>"
                     "<input type='checkbox' class='cb' value='%d' %s>"
-                    "<div class='cup' style='border-color:%s;color:%s;'>&#127942;<small>%s</small></div>"
-                    "<div class='meta'><div class='top'><span class='title'>%s</span>%s</div>"
+                    "<div class='cup' style='border-color:%s;'>"
+                    "<img src='/icon?id=%d' style='width:100%%;height:100%%;object-fit:cover;border-radius:8px;' loading='lazy'>"
+                    "</div>"
+                    "<div class='meta'><div class='top'><span class='title'>%s <small style='color:%s;'>[%s]</small></span>%s</div>"
                     "<div class='desc'>%s</div></div></label>",
                     stateClass, stateClass, i, (i == 0 || data.unlocked) ? "disabled" : "",
-                    gradeColor, gradeColor, gradeLabel, safeName, statusTag, safeDesc);
+                    gradeColor, i, safeName, gradeColor, gradeLabel, statusTag, safeDesc);
+            } else {
+                if (++consecutiveMisses >= 3) break;
             }
         }
         sceNpTrophyDestroyHandle(myHandle);
