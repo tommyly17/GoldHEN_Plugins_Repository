@@ -134,25 +134,28 @@ void HandleHttpClient(int clientSock) {
     char safeName[256];
     char safeDesc[1200];
 
-        if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
+            if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
         for (int32_t i = 0; i < MAX_TROPHY_SCAN && rpos < (int)(sizeof(rows) - 2048); i++) {
             memset(&details, 0, sizeof(details));
             memset(&data, 0, sizeof(data));
+            details.Size = sizeof(details);
+            data.Size = sizeof(data);
+
             if (sceNpTrophyGetTrophyInfo(ctx, myHandle, i, &details, &data) >= 0) {
                 totalCount++;
                 if (data.IsUnlocked) unlockedCount++;
 
                 const char* gradeColor = "#6e7681";
-                const char* gradeLabel = GetGradeInfo(details.grade, &gradeColor);
+                const char* gradeLabel = GetGradeInfo(details.Grade, &gradeColor);
 
-                if (details.name[0] != '\0') {
-                    HtmlEscape(details.name, safeName, sizeof(safeName));
+                if (details.Name[0] != '\0') {
+                    HtmlEscape(details.Name, safeName, sizeof(safeName));
                 } else {
                     snprintf(safeName, sizeof(safeName), "Trophy #%d", i);
                 }
 
-                if (details.description[0] != '\0') {
-                    HtmlEscape(details.description, safeDesc, sizeof(safeDesc));
+                if (details.Description[0] != '\0') {
+                    HtmlEscape(details.Description, safeDesc, sizeof(safeDesc));
                 } else if (details.HiddenFromView && !data.IsUnlocked) {
                     snprintf(safeDesc, sizeof(safeDesc), "Hidden Trophy");
                 } else {
