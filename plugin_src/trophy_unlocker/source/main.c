@@ -10,6 +10,7 @@
 #define TROPHY_INVALID_CONTEXT (-1)
 #define TROPHY_INVALID_HANDLE  (-1)
 #define TROPHY_INVALID_ID      (-1)
+#define MAX_TROPHY_SCAN        128
 #define NOTIFY_ICON            "cxml://psnotification/tex_icon_system"
 
 attr_public const char* g_pluginName = "trophy_unlocker";
@@ -23,24 +24,25 @@ static volatile int32_t g_abort = 0;
 static volatile int32_t g_threadActive = 0;
 
 static OrbisPthread g_workerThread = NULL;
-static OrbisPthreadMutex g_threadMutex = NULL;
+static OrbisPthreadMutex g_threadMutex;
+static bool g_mutexInit = false;
 
 static void JoinWorkerThreadSafe(void) {
-    if (g_threadMutex != NULL) {
+    if (g_mutexInit) {
         scePthreadMutexLock(&g_threadMutex);
     }
     if (g_workerThread != NULL) {
         scePthreadJoin(g_workerThread, NULL);
         g_workerThread = NULL;
     }
-    if (g_threadMutex != NULL) {
+    if (g_mutexInit) {
         scePthreadMutexUnlock(&g_threadMutex);
     }
 }
 
 void* UnlockWorkerThread(void* arg) {
     __atomic_store_n(&g_threadActive, 1, __ATOMIC_SEQ_CST);
-    OrbisNpTrophyContext ctx = (OrbisNpTrophyContext)__atomic_load_n(&g_context, __ATOMIC_SEQ_CST);
+    int32_t ctx = __atomic_load_n(&g_context, __ATOMIC_SEQ_CST);
 
     if (ctx == TROPHY_INVALID_CONTEXT) {
         Notify(NOTIFY_ICON, "Trophy context not ready yet.\nWait until the title screen.");
@@ -54,35 +56,26 @@ void* UnlockWorkerThread(void* arg) {
 
     Notify(NOTIFY_ICON, "Unlocking all trophies...");
 
-    OrbisNpTrophyHandle myHandle = TROPHY_INVALID_HANDLE;
+    int32_t myHandle = TROPHY_INVALID_HANDLE;
     if (sceNpTrophyCreateHandle(&myHandle) >= 0) {
-        OrbisNpTrophyGameDetails details;
-        OrbisNpTrophyGameData data;
-        memset(&details, 0, sizeof(details));
-        memset(&data, 0, sizeof(data));
-        details.size = sizeof(details);
-        data.size = sizeof(data);
+        int32_t platId = TROPHY_INVALID_ID;
+        int unlockedCount = 0;
 
-        if (sceNpTrophyGetGameInfo(ctx, myHandle, &details, &data) >= 0) {
-            OrbisNpTrophyId platId = TROPHY_INVALID_ID;
-
-            for (uint32_t i = 0; i < details.numTrophies; i++) {
-                if (__atomic_load_n(&g_abort, __ATOMIC_SEQ_CST) ||
-                    __atomic_load_n(&g_context, __ATOMIC_SEQ_CST) == TROPHY_INVALID_CONTEXT) {
-                    break;
-                }
-
-                int res = sceNpTrophyUnlockTrophy(ctx, myHandle, (OrbisNpTrophyId)i, &platId);
-                if (res >= 0) {
-                    sceKernelUsleep(150000); // 150ms delay so system popups queue smoothly
-                }
+        for (int32_t i = 0; i < MAX_TROPHY_SCAN; i++) {
+            if (__atomic_load_n(&g_abort, __ATOMIC_SEQ_CST) ||
+                __atomic_load_n(&g_context, __ATOMIC_SEQ_CST) == TROPHY_INVALID_CONTEXT) {
+                break;
             }
 
-            if (!__atomic_load_n(&g_abort, __ATOMIC_SEQ_CST)) {
-                Notify(NOTIFY_ICON, "Trophy unlock sequence complete!");
+            int32_t res = sceNpTrophyUnlockTrophy(ctx, myHandle, i, &platId);
+            if (res >= 0) {
+                unlockedCount++;
+                sceKernelUsleep(150000); // 150ms delay so popups queue smoothly
             }
-        } else {
-            Notify(NOTIFY_ICON, "Failed to read game trophy info.");
+        }
+
+        if (!__atomic_load_n(&g_abort, __ATOMIC_SEQ_CST)) {
+            Notify(NOTIFY_ICON, "Trophy unlock complete! (%d unlocked)", unlockedCount);
         }
 
         sceNpTrophyDestroyHandle(myHandle);
@@ -112,14 +105,14 @@ static inline void CheckTriggerCombo(uint32_t buttons) {
                 JoinWorkerThreadSafe();
             }
 
-            if (g_threadMutex != NULL) {
+            if (g_mutexInit) {
                 scePthreadMutexLock(&g_threadMutex);
             }
             if (scePthreadCreate(&g_workerThread, NULL, UnlockWorkerThread, NULL, "TrophyUnlockWorker") != 0) {
                 g_workerThread = NULL;
                 __atomic_store_n(&g_unlocking, 0, __ATOMIC_SEQ_CST);
             }
-            if (g_threadMutex != NULL) {
+            if (g_mutexInit) {
                 scePthreadMutexUnlock(&g_threadMutex);
             }
         }
@@ -131,25 +124,25 @@ HOOK_INIT(sceNpTrophyDestroyContext);
 HOOK_INIT(scePadReadState);
 HOOK_INIT(scePadRead);
 
-int sceNpTrophyRegisterContext_hook(OrbisNpTrophyContext context, OrbisNpTrophyHandle handle, OrbisNpTrophyFlagMask options) {
-    int ret = HOOK_CONTINUE(sceNpTrophyRegisterContext, int (*)(OrbisNpTrophyContext, OrbisNpTrophyHandle, OrbisNpTrophyFlagMask), context, handle, options);
+int32_t sceNpTrophyRegisterContext_hook(int32_t context, int32_t handle, uint64_t options) {
+    int32_t ret = HOOK_CONTINUE(sceNpTrophyRegisterContext, int32_t (*)(int32_t, int32_t, uint64_t), context, handle, options);
 
     if (ret >= 0 && context != TROPHY_INVALID_CONTEXT) {
-        __atomic_store_n(&g_context, (int32_t)context, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&g_context, context, __ATOMIC_SEQ_CST);
         Notify(NOTIFY_ICON, "Trophy Context Captured!\nHold L1 + R1 + Touchpad to unlock.");
     }
     return ret;
 }
 
-int sceNpTrophyDestroyContext_hook(OrbisNpTrophyContext context) {
-    if ((int32_t)context == __atomic_load_n(&g_context, __ATOMIC_SEQ_CST)) {
+int32_t sceNpTrophyDestroyContext_hook(int32_t context) {
+    if (context == __atomic_load_n(&g_context, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&g_context, TROPHY_INVALID_CONTEXT, __ATOMIC_SEQ_CST);
     }
-    return HOOK_CONTINUE(sceNpTrophyDestroyContext, int (*)(OrbisNpTrophyContext), context);
+    return HOOK_CONTINUE(sceNpTrophyDestroyContext, int32_t (*)(int32_t), context);
 }
 
-int scePadReadState_hook(int32_t handle, OrbisPadData* pData) {
-    int ret = HOOK_CONTINUE(scePadReadState, int (*)(int32_t, OrbisPadData*), handle, pData);
+int32_t scePadReadState_hook(int32_t handle, OrbisPadData* pData) {
+    int32_t ret = HOOK_CONTINUE(scePadReadState, int32_t (*)(int32_t, OrbisPadData*), handle, pData);
 
     if (ret == 0 && pData != NULL) {
         CheckTriggerCombo(pData->buttons);
@@ -157,8 +150,8 @@ int scePadReadState_hook(int32_t handle, OrbisPadData* pData) {
     return ret;
 }
 
-int scePadRead_hook(int32_t handle, OrbisPadData* pData, int32_t count) {
-    int ret = HOOK_CONTINUE(scePadRead, int (*)(int32_t, OrbisPadData*, int32_t), handle, pData, count);
+int32_t scePadRead_hook(int32_t handle, OrbisPadData* pData, int32_t count) {
+    int32_t ret = HOOK_CONTINUE(scePadRead, int32_t (*)(int32_t, OrbisPadData*, int32_t), handle, pData, count);
 
     if (ret > 0 && pData != NULL) {
         for (int32_t i = 0; i < ret; i++) {
@@ -169,7 +162,9 @@ int scePadRead_hook(int32_t handle, OrbisPadData* pData, int32_t count) {
 }
 
 int32_t attr_module_hidden module_start(size_t argc, const void* args) {
-    scePthreadMutexInit(&g_threadMutex, NULL, "TrophyMutex");
+    if (scePthreadMutexInit(&g_threadMutex, NULL, "TrophyMutex") == 0) {
+        g_mutexInit = true;
+    }
 
     sceSysmoduleLoadModule(ORBIS_SYSMODULE_NP_TROPHY);
     sceSysmoduleLoadModule(ORBIS_SYSMODULE_PAD);
@@ -192,9 +187,9 @@ int32_t attr_module_hidden module_stop(size_t argc, const void* args) {
 
     JoinWorkerThreadSafe();
 
-    if (g_threadMutex != NULL) {
+    if (g_mutexInit) {
         scePthreadMutexDestroy(&g_threadMutex);
-        g_threadMutex = NULL;
+        g_mutexInit = false;
     }
 
     return 0;
