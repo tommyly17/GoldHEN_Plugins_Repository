@@ -9,6 +9,31 @@
 #include <orbis/NpTrophy.h>
 #include <orbis/libkernel.h>
 
+static void HtmlEscape(const char* src, char* dst, size_t maxLen) {
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0' && j + 6 < maxLen; i++) {
+        switch (src[i]) {
+            case '&':  memcpy(dst + j, "&amp;", 5);  j += 5; break;
+            case '<':  memcpy(dst + j, "&lt;", 4);   j += 4; break;
+            case '>':  memcpy(dst + j, "&gt;", 4);   j += 4; break;
+            case '"':  memcpy(dst + j, "&quot;", 6); j += 6; break;
+            case '\'': memcpy(dst + j, "&#39;", 5);  j += 5; break;
+            default:   dst[j++] = src[i]; break;
+        }
+    }
+    dst[j] = '\0';
+}
+
+static const char* GetGradeInfo(int32_t grade, const char** outColor) {
+    switch (grade) {
+        case 1: *outColor = "#7b9acc"; return "PLATINUM";
+        case 2: *outColor = "#d4af37"; return "GOLD";
+        case 3: *outColor = "#b4b8bc"; return "SILVER";
+        case 4: *outColor = "#cd7f32"; return "BRONZE";
+        default: *outColor = "#6e7681"; return "TROPHY";
+    }
+}
+
 static int UnlockTrophyList(int32_t ctx, const bool* selected, bool unlockAll) {
     int unlocked = 0;
     int32_t myHandle = TROPHY_INVALID_HANDLE;
@@ -56,8 +81,8 @@ void HandleHttpClient(int clientSock) {
     if (strncmp(req, "GET /unlock?", 12) == 0) {
         if (ctx == TROPHY_INVALID_CONTEXT) {
             SendHttpResponse(clientSock, "200 OK",
-                "<html><body style='font-family:sans-serif;background:#111;color:#fff;padding:20px;'>"
-                "<h2>Trophy context not ready yet!</h2><p>Wait until the game main menu, then refresh.</p>"
+                "<html><body style='font-family:sans-serif;background:#0a192f;color:#fff;padding:24px;text-align:center;'>"
+                "<h2>Trophy context not ready yet</h2><p>Wait until the game main menu, then refresh.</p>"
                 "<a href='/' style='color:#4da6ff;'>Back</a></body></html>");
             close(clientSock);
             return;
@@ -72,7 +97,6 @@ void HandleHttpClient(int clientSock) {
                 idsParam += 4;
                 char* end = strpbrk(idsParam, " &\r\n");
                 if (end) *end = '\0';
-
                 char* token = strtok(idsParam, ",");
                 while (token != NULL) {
                     int id = atoi(token);
@@ -89,68 +113,116 @@ void HandleHttpClient(int clientSock) {
         char resp[512];
         snprintf(resp, sizeof(resp),
             "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>"
-            "<body style='font-family:sans-serif;background:#111;color:#fff;padding:20px;text-align:center;'>"
+            "<body style='font-family:sans-serif;background:linear-gradient(180deg,#081b33,#040d1a);color:#fff;padding:30px;text-align:center;'>"
             "<h2>Unlocked %d Trophies!</h2>"
-            "<p><a href='/' style='display:inline-block;padding:12px 24px;background:#0070d1;color:#fff;text-decoration:none;border-radius:8px;'>Back</a></p>"
+            "<p><a href='/' style='display:inline-block;padding:12px 28px;background:#0070d1;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;'>Return to Trophies</a></p>"
             "</body></html>", count);
         SendHttpResponse(clientSock, "200 OK", resp);
         close(clientSock);
         return;
     }
 
-    static char html[32768];
-    int pos = snprintf(html, sizeof(html),
-        "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>PS4 Trophy Unlocker</title><style>"
-        "body{font-family:sans-serif;background:#0f1115;color:#e6e6e6;margin:0;padding:16px;}"
-        ".status{padding:10px;border-radius:8px;margin-bottom:12px;background:%s;font-weight:bold;}"
-        ".bar{display:flex;gap:8px;margin-bottom:12px;position:sticky;top:0;background:#0f1115;padding:8px 0;}"
-        "button{flex:1;padding:12px;border:none;border-radius:8px;font-size:14px;font-weight:bold;color:#fff;}"
-        ".item{display:flex;align-items:center;padding:12px;background:#161b22;border-radius:8px;margin-bottom:8px;border:1px solid #30363d;}"
-        "input[type=checkbox]{width:22px;height:22px;margin-right:12px;}"
-        "</style></head><body><h2>PS4 Trophy Unlocker</h2><div class='status'>%s</div>"
-        "<div class='bar'>"
-        "<button style='background:#30363d' onclick='tog()'>Select All</button>"
-        "<button style='background:#0070d1' onclick='go()'>Unlock Ticked</button>"
-        "<button style='background:#2ea043' onclick='location.href=\"/unlock?all=1\"'>Unlock All</button>"
-        "</div>",
-        (ctx != TROPHY_INVALID_CONTEXT) ? "#1b4721" : "#5c2b29",
-        (ctx != TROPHY_INVALID_CONTEXT) ? "Status: Game Trophy Context Ready" : "Status: Waiting for Game Context...");
+    static char html[65536];
+    static char rows[56000];
+    int rpos = 0;
+    int totalCount = 0;
+    int unlockedCount = 0;
 
     int32_t myHandle = TROPHY_INVALID_HANDLE;
     OrbisNpTrophyDetails details;
     OrbisNpTrophyData data;
-    int validFound = 0;
+    char safeName[256];
+    char safeDesc[1200];
 
-    if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
-        for (int32_t i = 0; i < MAX_TROPHY_SCAN && pos < (int)(sizeof(html) - 1024); i++) {
+        if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
+        for (int32_t i = 0; i < MAX_TROPHY_SCAN && rpos < (int)(sizeof(rows) - 2048); i++) {
             memset(&details, 0, sizeof(details));
             memset(&data, 0, sizeof(data));
             if (sceNpTrophyGetTrophyInfo(ctx, myHandle, i, &details, &data) >= 0) {
-                validFound++;
-                const char* badge = data.IsUnlocked ? " <span style='color:#3fb950'>[UNLOCKED]</span>" : "";
-                const char* note = (i == 0) ? " (Platinum)" : "";
-                pos += snprintf(html + pos, sizeof(html) - pos,
-                    "<label class='item'><input type='checkbox' class='cb' value='%d' %s>"
-                    "<div><strong>Trophy #%d</strong>%s%s</div></label>",
-                    i, (i == 0 || data.IsUnlocked) ? "disabled" : "", i, note, badge);
+                totalCount++;
+                if (data.IsUnlocked) unlockedCount++;
+
+                const char* gradeColor = "#6e7681";
+                const char* gradeLabel = GetGradeInfo(details.grade, &gradeColor);
+
+                if (details.name[0] != '\0') {
+                    HtmlEscape(details.name, safeName, sizeof(safeName));
+                } else {
+                    snprintf(safeName, sizeof(safeName), "Trophy #%d", i);
+                }
+
+                if (details.description[0] != '\0') {
+                    HtmlEscape(details.description, safeDesc, sizeof(safeDesc));
+                } else if (details.HiddenFromView && !data.IsUnlocked) {
+                    snprintf(safeDesc, sizeof(safeDesc), "Hidden Trophy");
+                } else {
+                    snprintf(safeDesc, sizeof(safeDesc), "No description available.");
+                }
+
+                const char* stateClass = data.IsUnlocked ? "unlocked" : "locked";
+                const char* statusTag = data.IsUnlocked
+                    ? "<span class='pill done'>EARNED</span>"
+                    : (i == 0 ? "<span class='pill plat'>PLATINUM</span>" : "<span class='pill'>LOCKED</span>");
+
+                rpos += snprintf(rows + rpos, sizeof(rows) - rpos,
+                    "<label class='card %s' data-state='%s'>"
+                    "<input type='checkbox' class='cb' value='%d' %s>"
+                    "<div class='cup' style='border-color:%s;color:%s;'>&#127942;<small>%s</small></div>"
+                    "<div class='meta'><div class='top'><span class='title'>%s</span>%s</div>"
+                    "<div class='desc'>%s</div></div></label>",
+                    stateClass, stateClass, i, (i == 0 || data.IsUnlocked) ? "disabled" : "",
+                    gradeColor, gradeColor, gradeLabel, safeName, statusTag, safeDesc);
             }
         }
         sceNpTrophyDestroyHandle(myHandle);
     }
 
-    if (validFound == 0) {
-        for (int32_t i = 1; i <= 60 && pos < (int)(sizeof(html) - 1024); i++) {
-            pos += snprintf(html + pos, sizeof(html) - pos,
-                "<label class='item'><input type='checkbox' class='cb' value='%d'>"
-                "<div><strong>Trophy #%d</strong></div></label>", i, i);
-        }
-    }
-
-    pos += snprintf(html + pos, sizeof(html) - pos,
+    int pct = (totalCount > 0) ? (unlockedCount * 100) / totalCount : 0;
+    int pos = snprintf(html, sizeof(html),
+        "<!DOCTYPE html><html><head>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>"
+        "<title>PS4 Trophies</title><style>"
+        "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}"
+        "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:linear-gradient(180deg,#081b33 0%%,#040d1a 100%%);color:#fff;margin:0;padding:12px;min-height:100vh;user-select:none;}"
+        ".hdr{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);border-radius:12px;padding:14px;margin-bottom:10px;}"
+        ".hdr h2{margin:0 0 4px;font-size:18px;}"
+        ".sub{font-size:13px;color:#b0c4de;}"
+        ".prog-bg{background:rgba(255,255,255,0.12);height:8px;border-radius:4px;overflow:hidden;margin-top:8px;}"
+        ".prog-fill{background:#2ea043;height:100%%;width:%d%%;}"
+        ".bar{display:flex;gap:8px;margin-bottom:10px;position:sticky;top:0;background:#07172c;padding:8px 0;z-index:10;}"
+        "button{flex:1;min-height:44px;padding:10px 6px;border:none;border-radius:10px;font-size:13px;font-weight:bold;color:#fff;cursor:pointer;}"
+        ".tabs{display:flex;gap:6px;margin-bottom:10px;overflow-x:auto;}"
+        ".tab{flex:1;text-align:center;background:rgba(255,255,255,0.08);padding:8px 10px;border-radius:18px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;}"
+        ".card{display:flex;align-items:center;gap:10px;padding:12px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-radius:12px;margin-bottom:8px;}"
+        ".card.unlocked{border-left:4px solid #2ea043;background:rgba(46,160,67,0.08);}"
+        "input[type=checkbox]{width:22px;height:22px;accent-color:#0070d1;flex-shrink:0;}"
+        ".cup{width:48px;height:48px;border:2px solid;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;}"
+        ".cup small{font-size:7px;font-weight:bold;margin-top:2px;letter-spacing:0.3px;}"
+        ".meta{flex:1;min-width:0;}.top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px;}"
+        ".title{font-weight:bold;font-size:14px;word-break:break-word;}.desc{font-size:12px;color:#b0c4de;margin-top:4px;line-height:1.35;word-break:break-word;}"
+        ".pill{font-size:10px;padding:2px 7px;border-radius:10px;background:rgba(255,255,255,0.12);white-space:nowrap;}"
+        ".pill.done{background:#2ea043;color:#fff;}.pill.plat{background:#3b5998;}"
+        "</style></head><body>"
+        "<div class='hdr'><h2>Trophy List</h2>"
+        "<div class='sub'>%s &bull; %d / %d Earned (%d%%)</div>"
+        "<div class='prog-bg'><div class='prog-fill'></div></div></div>"
+        "<div class='bar'>"
+        "<button style='background:#2b3a4a' onclick='tog()'>Select All</button>"
+        "<button style='background:#0070d1' onclick='go()'>Unlock Ticked</button>"
+        "<button style='background:#2ea043' onclick='location.href=\"/unlock?all=1\"'>Unlock All</button>"
+        "</div>"
+        "<div class='tabs'>"
+        "<span class='tab' onclick='flt(\"all\")'>All (%d)</span>"
+        "<span class='tab' onclick='flt(\"locked\")'>Locked (%d)</span>"
+        "<span class='tab' onclick='flt(\"unlocked\")'>Unlocked (%d)</span>"
+        "</div>%s"
         "<script>let a=false;function tog(){a=!a;document.querySelectorAll('.cb:not(:disabled)').forEach(c=>c.checked=a);}"
         "function go(){const s=[...document.querySelectorAll('.cb:checked')].map(c=>c.value);"
-        "if(!s.length){alert('Tick at least one trophy!');return;}location.href='/unlock?ids='+s.join(',');}</script></body></html>");
+        "if(!s.length){alert('Tick at least one locked trophy!');return;}location.href='/unlock?ids='+s.join(',');}"
+        "function flt(m){document.querySelectorAll('.card').forEach(c=>{c.style.display=(m==='all'||c.dataset.state===m)?'flex':'none';});}"
+        "</script></body></html>",
+        pct, (ctx != TROPHY_INVALID_CONTEXT) ? "Game Connected" : "Waiting for Game",
+        unlockedCount, totalCount, pct, totalCount, totalCount - unlockedCount, unlockedCount, rows);
 
     SendHttpResponse(clientSock, "200 OK", html);
     close(clientSock);
