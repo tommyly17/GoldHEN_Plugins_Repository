@@ -12,11 +12,51 @@
 typedef struct {
     size_t size;
     int32_t trophyGrade;
-    char name[128];
-    char description[1024];
-    bool hidden;
-    uint8_t reserved[11];
+    uint8_t raw[1164];
 } Ps4TrophyDetails;
+
+static void ExtractTrophyStrings(const Ps4TrophyDetails* d, char* outName, size_t nameMax, char* outDesc, size_t descMax) {
+    outName[0] = '\0';
+    outDesc[0] = '\0';
+    const uint8_t* buf = d->raw;
+    size_t maxBuf = sizeof(d->raw);
+    size_t i = 0;
+
+    // Find first printable string (Name)
+    while (i < maxBuf) {
+        if (buf[i] >= 0x20 && buf[i] <= 0x7E) {
+            size_t len = 0;
+            while (i + len < maxBuf && buf[i + len] >= 0x20 && buf[i + len] != 0x7F) {
+                len++;
+            }
+            if (len >= 2 && (i + len < maxBuf) && buf[i + len] == '\0') {
+                size_t copyLen = (len < nameMax - 1) ? len : (nameMax - 1);
+                memcpy(outName, &buf[i], copyLen);
+                outName[copyLen] = '\0';
+                i += len + 1;
+                break;
+            }
+        }
+        i++;
+    }
+
+    // Find second printable string (Description)
+    while (i < maxBuf) {
+        if (buf[i] >= 0x20 && buf[i] <= 0x7E) {
+            size_t len = 0;
+            while (i + len < maxBuf && buf[i + len] >= 0x20 && buf[i + len] != 0x7F) {
+                len++;
+            }
+            if (len >= 3 && (i + len < maxBuf) && buf[i + len] == '\0') {
+                size_t copyLen = (len < descMax - 1) ? len : (descMax - 1);
+                memcpy(outDesc, &buf[i], copyLen);
+                outDesc[copyLen] = '\0';
+                break;
+            }
+        }
+        i++;
+    }
+}
 
 typedef struct {
     size_t size;
@@ -169,14 +209,18 @@ void HandleHttpClient(int clientSock) {
                 const char* gradeColor = "#6e7681";
                 const char* gradeLabel = GetGradeInfo(details.trophyGrade, &gradeColor);
 
-                if (details.name[0] != '\0') {
-                    HtmlEscape(details.name, safeName, sizeof(safeName));
+                char rawName[128];
+                char rawDesc[1024];
+                ExtractTrophyStrings(&details, rawName, sizeof(rawName), rawDesc, sizeof(rawDesc));
+
+                if (rawName[0] != '\0') {
+                    HtmlEscape(rawName, safeName, sizeof(safeName));
                 } else {
                     snprintf(safeName, sizeof(safeName), "Trophy #%d", i);
                 }
 
-                if (details.description[0] != '\0') {
-                    HtmlEscape(details.description, safeDesc, sizeof(safeDesc));
+                if (rawDesc[0] != '\0') {
+                    HtmlEscape(rawDesc, safeDesc, sizeof(safeDesc));
                 } else {
                     snprintf(safeDesc, sizeof(safeDesc), "Hidden or no description available.");
                 }
