@@ -11,12 +11,11 @@
 
 typedef struct {
     size_t size;
-    int32_t trophyId;
     int32_t trophyGrade;
     char name[128];
     char description[1024];
     bool hidden;
-    uint8_t reserved[7];
+    uint8_t reserved[11];
 } Ps4TrophyDetails;
 
 typedef struct {
