@@ -167,7 +167,6 @@ int32_t attr_module_hidden module_start(size_t argc, const void* args) {
     }
 
     sceSysmoduleLoadModule(ORBIS_SYSMODULE_NP_TROPHY);
-    sceSysmoduleLoadModule(ORBIS_SYSMODULE_PAD);
 
     HOOK(sceNpTrophyRegisterContext);
     HOOK(sceNpTrophyDestroyContext);
