@@ -9,6 +9,25 @@
 #include <orbis/NpTrophy.h>
 #include <orbis/libkernel.h>
 
+typedef struct {
+    size_t size;
+    int32_t trophyId;
+    int32_t trophyGrade;
+    char name[128];
+    char description[1024];
+} Ps4TrophyDetails;
+
+typedef struct {
+    size_t size;
+    int32_t trophyId;
+    bool unlocked;
+    uint8_t pad[3];
+    uint64_t timestamp;
+    uint8_t reserved[8];
+} Ps4TrophyData;
+
+typedef int32_t (*GetTrophyInfoFn)(int32_t ctx, int32_t handle, int32_t trophyId, Ps4TrophyDetails* details, Ps4TrophyData* data);
+
 static void HtmlEscape(const char* src, char* dst, size_t maxLen) {
     size_t j = 0;
     for (size_t i = 0; src[i] != '\0' && j + 6 < maxLen; i++) {
@@ -129,41 +148,41 @@ void HandleHttpClient(int clientSock) {
     int unlockedCount = 0;
 
     int32_t myHandle = TROPHY_INVALID_HANDLE;
-    OrbisNpTrophyDetails details;
-    OrbisNpTrophyData data;
+    Ps4TrophyDetails details;
+    Ps4TrophyData data;
     char safeName[256];
     char safeDesc[1200];
 
-            if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
+        GetTrophyInfoFn getInfoFn = (GetTrophyInfoFn)(void*)sceNpTrophyGetTrophyInfo;
+
+    if (ctx != TROPHY_INVALID_CONTEXT && sceNpTrophyCreateHandle(&myHandle) >= 0) {
         for (int32_t i = 0; i < MAX_TROPHY_SCAN && rpos < (int)(sizeof(rows) - 2048); i++) {
             memset(&details, 0, sizeof(details));
             memset(&data, 0, sizeof(data));
-            details.Size = sizeof(details);
-            data.Size = sizeof(data);
+            details.size = sizeof(details);
+            data.size = sizeof(data);
 
-            if (sceNpTrophyGetTrophyInfo(ctx, myHandle, i, &details, &data) >= 0) {
+            if (getInfoFn(ctx, myHandle, i, &details, &data) >= 0) {
                 totalCount++;
-                if (data.IsUnlocked) unlockedCount++;
+                if (data.unlocked) unlockedCount++;
 
                 const char* gradeColor = "#6e7681";
-                const char* gradeLabel = GetGradeInfo(details.Grade, &gradeColor);
+                const char* gradeLabel = GetGradeInfo(details.trophyGrade, &gradeColor);
 
-                if (details.Name[0] != '\0') {
-                    HtmlEscape(details.Name, safeName, sizeof(safeName));
+                if (details.name[0] != '\0') {
+                    HtmlEscape(details.name, safeName, sizeof(safeName));
                 } else {
                     snprintf(safeName, sizeof(safeName), "Trophy #%d", i);
                 }
 
-                if (details.Description[0] != '\0') {
-                    HtmlEscape(details.Description, safeDesc, sizeof(safeDesc));
-                } else if (details.HiddenFromView && !data.IsUnlocked) {
-                    snprintf(safeDesc, sizeof(safeDesc), "Hidden Trophy");
+                if (details.description[0] != '\0') {
+                    HtmlEscape(details.description, safeDesc, sizeof(safeDesc));
                 } else {
-                    snprintf(safeDesc, sizeof(safeDesc), "No description available.");
+                    snprintf(safeDesc, sizeof(safeDesc), "Hidden or no description available.");
                 }
 
-                const char* stateClass = data.IsUnlocked ? "unlocked" : "locked";
-                const char* statusTag = data.IsUnlocked
+                const char* stateClass = data.unlocked ? "unlocked" : "locked";
+                const char* statusTag = data.unlocked
                     ? "<span class='pill done'>EARNED</span>"
                     : (i == 0 ? "<span class='pill plat'>PLATINUM</span>" : "<span class='pill'>LOCKED</span>");
 
@@ -173,7 +192,7 @@ void HandleHttpClient(int clientSock) {
                     "<div class='cup' style='border-color:%s;color:%s;'>&#127942;<small>%s</small></div>"
                     "<div class='meta'><div class='top'><span class='title'>%s</span>%s</div>"
                     "<div class='desc'>%s</div></div></label>",
-                    stateClass, stateClass, i, (i == 0 || data.IsUnlocked) ? "disabled" : "",
+                    stateClass, stateClass, i, (i == 0 || data.unlocked) ? "disabled" : "",
                     gradeColor, gradeColor, gradeLabel, safeName, statusTag, safeDesc);
             }
         }
