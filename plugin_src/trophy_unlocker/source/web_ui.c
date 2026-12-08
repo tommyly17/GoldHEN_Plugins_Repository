@@ -15,6 +15,8 @@ typedef struct {
     int32_t trophyGrade;
     char name[128];
     char description[1024];
+    bool hidden;
+    uint8_t reserved[7];
 } Ps4TrophyDetails;
 
 typedef struct {
@@ -23,7 +25,6 @@ typedef struct {
     bool unlocked;
     uint8_t pad[3];
     uint64_t timestamp;
-    uint8_t reserved[8];
 } Ps4TrophyData;
 
 typedef int32_t (*GetTrophyInfoFn)(int32_t ctx, int32_t handle, int32_t trophyId, Ps4TrophyDetails* details, Ps4TrophyData* data);
@@ -197,6 +198,17 @@ void HandleHttpClient(int clientSock) {
             }
         }
         sceNpTrophyDestroyHandle(myHandle);
+    }
+
+    if (totalCount == 0 && ctx != TROPHY_INVALID_CONTEXT) {
+        for (int32_t i = 1; i <= 60 && rpos < (int)(sizeof(rows) - 1024); i++) {
+            totalCount++;
+            rpos += snprintf(rows + rpos, sizeof(rows) - rpos,
+                "<label class='card locked' data-state='locked'><input type='checkbox' class='cb' value='%d'>"
+                "<div class='cup' style='border-color:#6e7681;color:#6e7681;'>&#127942;<small>#%d</small></div>"
+                "<div class='meta'><div class='top'><span class='title'>Trophy #%d</span><span class='pill'>LOCKED</span></div>"
+                "<div class='desc'>Metadata unavailable — tick to unlock by ID</div></div></label>", i, i, i);
+        }
     }
 
     int pct = (totalCount > 0) ? (unlockedCount * 100) / totalCount : 0;
