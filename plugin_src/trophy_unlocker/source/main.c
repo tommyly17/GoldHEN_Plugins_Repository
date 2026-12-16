@@ -1,13 +1,3 @@
-// ============================================================================
-// HEADERS
-// Standard C headers + OpenOrbis/GoldHEN SDK headers for PS4 system libraries:
-// - NpTrophy.h    -> Reading & unlocking PS4 trophies
-// - Pad.h         -> Reading DualShock 4 controller buttons
-// - UserService.h -> Identifying active PS4 user profile
-// - Sysmodule.h   -> Loading PS4 system PRX libraries into memory
-// - VideoOut.h    -> Hooking the screen framebuffers to draw our menu
-// - libkernel.h   -> Threads, sleep timers, and kernel utilities
-// ============================================================================
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,7 +6,6 @@
 
 #include <Common.h>
 #include "plugin_common.h"
-#include <orbis/NpTrophy.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/Sysmodule.h>
@@ -24,19 +13,80 @@
 #include <orbis/libkernel.h>
 
 // ============================================================================
+// SELF-CONTAINED PS4 NP_TROPHY ABI DEFINITIONS
+// ============================================================================
+#define NP_TROPHY_NAME_MAX_SIZE        128
+#define NP_TROPHY_DESC_MAX_SIZE        1024
+#define NP_TROPHY_GAME_TITLE_MAX_SIZE  128
+#define NP_TROPHY_GAME_DESC_MAX_SIZE   1024
+
+#define NP_TROPHY_GRADE_UNKNOWN        0
+#define NP_TROPHY_GRADE_PLATINUM       1
+#define NP_TROPHY_GRADE_GOLD           2
+#define NP_TROPHY_GRADE_SILVER         3
+#define NP_TROPHY_GRADE_BRONZE         4
+
+typedef struct {
+    size_t size;
+    uint32_t numGroups;
+    uint32_t numTrophies;
+    uint32_t numPlatinum;
+    uint32_t numGold;
+    uint32_t numSilver;
+    uint32_t numBronze;
+    char title[NP_TROPHY_GAME_TITLE_MAX_SIZE];
+    char description[NP_TROPHY_GAME_DESC_MAX_SIZE];
+} CustomNpTrophyGameDetails;
+
+typedef struct {
+    size_t size;
+    uint32_t unlockedTrophies;
+    uint32_t unlockedPlatinum;
+    uint32_t unlockedGold;
+    uint32_t unlockedSilver;
+    uint32_t unlockedBronze;
+    uint32_t progressPercentage;
+} CustomNpTrophyGameData;
+
+typedef struct {
+    size_t size;
+    int32_t trophyId;
+    int32_t trophyGrade;
+    int32_t groupId;
+    bool hidden;
+    uint8_t reserved[3];
+    char name[NP_TROPHY_NAME_MAX_SIZE];
+    char description[NP_TROPHY_DESC_MAX_SIZE];
+} CustomNpTrophyDetails;
+
+typedef struct {
+    size_t size;
+    int32_t trophyId;
+    bool unlocked;
+    uint8_t reserved[3];
+    uint64_t timestamp;
+} CustomNpTrophyData;
+
+// Direct prototypes for libSceNpTrophy.sprx exports
+int32_t sceNpTrophyCreateHandle(int32_t* handle);
+int32_t sceNpTrophyDestroyHandle(int32_t handle);
+int32_t sceNpTrophyGetGameInfo(int32_t context, int32_t handle, CustomNpTrophyGameDetails* details, CustomNpTrophyGameData* data);
+int32_t sceNpTrophyGetTrophyInfo(int32_t context, int32_t handle, int32_t trophyId, CustomNpTrophyDetails* details, CustomNpTrophyData* data);
+int32_t sceNpTrophyUnlockTrophy(int32_t context, int32_t handle, int32_t trophyId, int32_t* platinumId);
+
+// ============================================================================
 // CONFIGURATION & CONSTANTS
 // ============================================================================
 #define INI_PATH               "/data/GoldHEN/plugins/trophy_unlocker.ini"
 #define NOTIFY_ICON            "cxml://psnotification/tex_icon_system"
 
-#define TROPHY_INVALID_CONTEXT (-1) // Sentinel value meaning "no context captured yet"
-#define TROPHY_INVALID_HANDLE  (-1) // Sentinel value for an uninitialized trophy handle
-#define TROPHY_INVALID_ID      (-1) // Sentinel value for platinum trophy ID output
-#define MAX_TROPHIES           128  // Max trophies per PS4 game list
-#define MAX_VISIBLE_ROWS       12   // How many trophy rows fit inside our menu window at once
-#define MAX_FRAMEBUFFERS       16   // Max swap-chain video buffers a PS4 game can register
+#define TROPHY_INVALID_CONTEXT (-1)
+#define TROPHY_INVALID_HANDLE  (-1)
+#define TROPHY_INVALID_ID      (-1)
+#define MAX_TROPHIES           128
+#define MAX_VISIBLE_ROWS       12
+#define MAX_FRAMEBUFFERS       16
 
-// GoldHEN reads these 4 exported symbols to display plugin info in its Plugin Manager
 attr_public const char* g_pluginName = "trophy_unlocker";
 attr_public const char* g_pluginDesc = "Standalone Trophy Unlocker Menu (Default: L3 + R3)";
 attr_public const char* g_pluginAuth = "Custom";
@@ -45,47 +95,39 @@ attr_public uint32_t g_pluginVersion = 0x00000200;
 // ============================================================================
 // DATA STRUCTURES
 // ============================================================================
-
-// Represents one LOCKED trophy displayed as a selectable row in our menu
 typedef struct {
-    int32_t id;                                 // Numeric trophy ID (0..N-1) used by Sony's API
-    char name[SCE_NP_TROPHY_NAME_MAX_SIZE];     // Actual title of the trophy (even if hidden)
-    int32_t grade;                              // Bronze, Silver, Gold, or Platinum
-    bool hidden;                                // True if marked as a secret/hidden trophy
-    bool selected;                              // True if user checked [X] to unlock it
+    int32_t id;
+    char name[NP_TROPHY_NAME_MAX_SIZE];
+    int32_t grade;
+    bool hidden;
+    bool selected;
 } LockedTrophyItem;
 
-// Stores the memory pointer and dimensions of a screen framebuffer registered by the game
 typedef struct {
-    void* address;      // Virtual memory pointer to the raw ARGB pixel array
-    uint32_t width;     // Screen width in pixels (usually 1920)
-    uint32_t height;    // Screen height in pixels (usually 1080)
-    uint32_t pitch;     // Pixels per row in memory (sometimes slightly wider than width for alignment)
-    bool valid;         // True once the game has registered a valid pointer for this slot
+    void* address;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    bool valid;
 } FrameBufferInfo;
 
 // ============================================================================
 // GLOBAL STATE
-// 'volatile' tells the compiler not to cache these variables in CPU registers
-// because multiple threads (game thread, render thread, pad thread, background thread)
-// read and write them simultaneously.
 // ============================================================================
-static volatile int32_t g_context = TROPHY_INVALID_CONTEXT; // Active trophy context ID for the game
-static volatile int32_t g_abort = 0;                        // Set to 1 when plugin unloads to stop threads cleanly
-static volatile bool g_menuOpen = false;                    // True while our overlay menu is visible on screen
-static volatile bool g_startUnlock = false;                 // Set to true when user presses Triangle to unlock
+static volatile int32_t g_context = TROPHY_INVALID_CONTEXT;
+static volatile int32_t g_abort = 0;
+static volatile bool g_menuOpen = false;
+static volatile bool g_startUnlock = false;
 
-static uint32_t g_menuToggleCombo = (ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3); // Bitmask of hotkey buttons
-static OrbisPthread g_pollThread = NULL;                    // Handle to our background worker thread
+static uint32_t g_menuToggleCombo = (ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3);
+static OrbisPthread g_pollThread = NULL;
 
-// Menu list state (populated whenever the user opens the menu)
 static LockedTrophyItem g_lockedList[MAX_TROPHIES];
-static int32_t g_lockedCount = 0;   // Number of locked trophies currently in g_lockedList
-static int32_t g_cursorIndex = 0;   // Which row is currently highlighted (0 .. g_lockedCount - 1)
-static int32_t g_scrollOffset = 0;  // Top visible row index (for scrolling lists longer than 12 items)
-static char g_gameTitle[SCE_NP_TROPHY_GAME_TITLE_MAX_SIZE] = "Unknown Game";
+static int32_t g_lockedCount = 0;
+static int32_t g_cursorIndex = 0;
+static int32_t g_scrollOffset = 0;
+static char g_gameTitle[NP_TROPHY_GAME_TITLE_MAX_SIZE] = "Unknown Game";
 
-// Screen buffer tracking table
 static FrameBufferInfo g_buffers[MAX_FRAMEBUFFERS];
 static uint32_t g_fbWidth = 1920;
 static uint32_t g_fbHeight = 1080;
@@ -93,8 +135,6 @@ static uint32_t g_fbPitch = 1920;
 
 // ============================================================================
 // GOLDHEN SDK HOOK DECLARATIONS
-// HOOK_INIT(FuncName) sets up the internal trampoline struct needed by GoldHEN
-// to redirect Sony's original function to our custom FuncName_hook() replacement.
 // ============================================================================
 HOOK_INIT(sceNpTrophyCreateContext);
 HOOK_INIT(sceNpTrophyRegisterContext);
@@ -107,9 +147,6 @@ HOOK_INIT(sceVideoOutSubmitFlip);
 
 // ============================================================================
 // MINIMAL 8x8 BITMAP FONT (ASCII 32..126)
-// Because PS4 games don't expose a simple "DrawString()" function to plugins,
-// this 95-character table stores 8x8 pixel bitmasks for every printable ASCII
-// character so we can draw crisp text directly into screen memory.
 // ============================================================================
 static const uint8_t g_font8x8[95][8] = {
     {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' '
@@ -212,8 +249,6 @@ static const uint8_t g_font8x8[95][8] = {
 // ============================================================================
 // STEP 1: INI CONFIG PARSER (CUSTOM HOTKEY MAPPING)
 // ============================================================================
-
-// Converts a string like "L1+R1+OPTIONS" into a combined controller button bitmask.
 static uint32_t ParseButtonCombo(const char* str) {
     uint32_t mask = 0;
     if (strstr(str, "L1"))       mask |= ORBIS_PAD_BUTTON_L1;
@@ -235,8 +270,6 @@ static uint32_t ParseButtonCombo(const char* str) {
     return mask;
 }
 
-// Reads /data/GoldHEN/plugins/trophy_unlocker.ini at startup.
-// If the file doesn't exist yet, creates a default one with "menu_toggle=L3+R3".
 static void LoadOrCreateConfig(void) {
     FILE* f = fopen(INI_PATH, "r");
     if (!f) {
@@ -252,9 +285,7 @@ static void LoadOrCreateConfig(void) {
 
     char line[256];
     while (fgets(line, sizeof(line), f)) {
-        // Skip comments and INI section headers
         if (line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
-
         if (strncmp(line, "menu_toggle=", 12) == 0) {
             uint32_t parsed = ParseButtonCombo(line + 12);
             if (parsed != 0) {
@@ -268,11 +299,6 @@ static void LoadOrCreateConfig(void) {
 // ============================================================================
 // STEP 2: TROPHY CONTEXT DETECTION & LOCKED TROPHY SCANNER
 // ============================================================================
-
-// Returns the game's active SceNpTrophyContext ID.
-// 1. First checks if our startup hooks already captured g_context.
-// 2. If not (for example, if the plugin was injected mid-game), probes context IDs
-//    0 through 15 with sceNpTrophyGetGameInfo() to find the active one on the fly.
 static int32_t DetectActiveTrophyContext(void) {
     int32_t cached = __atomic_load_n(&g_context, __ATOMIC_SEQ_CST);
     if (cached != TROPHY_INVALID_CONTEXT) {
@@ -284,11 +310,11 @@ static int32_t DetectActiveTrophyContext(void) {
         return TROPHY_INVALID_CONTEXT;
     }
 
-    SceNpTrophyGameDetails gameDetails;
-    SceNpTrophyGameData gameData;
+    CustomNpTrophyGameDetails gameDetails;
+    CustomNpTrophyGameData gameData;
     memset(&gameDetails, 0, sizeof(gameDetails));
     memset(&gameData, 0, sizeof(gameData));
-    gameDetails.size = sizeof(gameDetails); // Sony structs require .size to be set before calling
+    gameDetails.size = sizeof(gameDetails);
     gameData.size = sizeof(gameData);
 
     int32_t found = TROPHY_INVALID_CONTEXT;
@@ -304,9 +330,6 @@ static int32_t DetectActiveTrophyContext(void) {
     return found;
 }
 
-// Called right before opening the menu.
-// Queries every trophy in the game, filters out already-unlocked trophies and the Platinum,
-// and populates g_lockedList[] with the remaining trophies (including hidden ones).
 static bool RefreshLockedTrophies(void) {
     int32_t ctx = DetectActiveTrophyContext();
     if (ctx == TROPHY_INVALID_CONTEXT) {
@@ -318,8 +341,8 @@ static bool RefreshLockedTrophies(void) {
         return false;
     }
 
-    SceNpTrophyGameDetails gameDetails;
-    SceNpTrophyGameData gameData;
+    CustomNpTrophyGameDetails gameDetails;
+    CustomNpTrophyGameData gameData;
     memset(&gameDetails, 0, sizeof(gameDetails));
     memset(&gameData, 0, sizeof(gameData));
     gameDetails.size = sizeof(gameDetails);
@@ -330,11 +353,9 @@ static bool RefreshLockedTrophies(void) {
         return false;
     }
 
-    // Copy game title for the menu header
     strncpy(g_gameTitle, gameDetails.title, sizeof(g_gameTitle) - 1);
     g_gameTitle[sizeof(g_gameTitle) - 1] = '\0';
 
-    // Reset list & cursor state
     g_lockedCount = 0;
     g_cursorIndex = 0;
     g_scrollOffset = 0;
@@ -343,24 +364,21 @@ static bool RefreshLockedTrophies(void) {
     if (total > MAX_TROPHIES) total = MAX_TROPHIES;
 
     for (uint32_t i = 0; i < total; i++) {
-        SceNpTrophyDetails tDetails;
-        SceNpTrophyData tData;
+        CustomNpTrophyDetails tDetails;
+        CustomNpTrophyData tData;
         memset(&tDetails, 0, sizeof(tDetails));
         memset(&tData, 0, sizeof(tData));
         tDetails.size = sizeof(tDetails);
         tData.size = sizeof(tData);
 
         if (sceNpTrophyGetTrophyInfo(ctx, handle, (int32_t)i, &tDetails, &tData) >= 0) {
-            // Skip already-unlocked trophies and skip Platinum (Sony auto-unlocks Platinum
-            // once all other trophies are earned; calling UnlockTrophy on Platinum returns an error)
-            if (!tData.unlocked && tDetails.trophyGrade != SCE_NP_TROPHY_GRADE_PLATINUM) {
+            if (!tData.unlocked && tDetails.trophyGrade != NP_TROPHY_GRADE_PLATINUM) {
                 LockedTrophyItem* item = &g_lockedList[g_lockedCount++];
                 item->id = (int32_t)i;
                 item->grade = tDetails.trophyGrade;
                 item->hidden = tDetails.hidden;
                 item->selected = false;
 
-                // tDetails.name contains the real title even for hidden trophies
                 strncpy(item->name, tDetails.name, sizeof(item->name) - 1);
                 item->name[sizeof(item->name) - 1] = '\0';
             }
@@ -372,10 +390,8 @@ static bool RefreshLockedTrophies(void) {
 }
 
 // ============================================================================
-// STEP 3: SOFTWARE FRAMEBUFFER RENDERING (GOLDHEN-STYLE MENU OVERLAY)
+// STEP 3: SOFTWARE FRAMEBUFFER RENDERING
 // ============================================================================
-
-// Fills a solid rectangle of ARGB8888 pixels directly inside the framebuffer
 static void DrawRect(uint32_t* fb, uint32_t pitch, uint32_t maxW, uint32_t maxH,
                      int x, int y, int w, int h, uint32_t color) {
     for (int row = y; row < y + h; row++) {
@@ -387,7 +403,6 @@ static void DrawRect(uint32_t* fb, uint32_t pitch, uint32_t maxW, uint32_t maxH,
     }
 }
 
-// Draws a single scaled 8x8 ASCII character using our embedded g_font8x8 table
 static void DrawChar(uint32_t* fb, uint32_t pitch, uint32_t maxW, uint32_t maxH,
                      int x, int y, char c, uint32_t color, int scale) {
     if (c < 32 || c > 126) c = '?';
@@ -404,7 +419,6 @@ static void DrawChar(uint32_t* fb, uint32_t pitch, uint32_t maxW, uint32_t maxH,
     }
 }
 
-// Draws a null-terminated string horizontally by stepping 8*scale pixels per character
 static void DrawText(uint32_t* fb, uint32_t pitch, uint32_t maxW, uint32_t maxH,
                      int x, int y, const char* text, uint32_t color, int scale) {
     int curX = x;
@@ -414,44 +428,38 @@ static void DrawText(uint32_t* fb, uint32_t pitch, uint32_t maxW, uint32_t maxH,
     }
 }
 
-// Converts Sony's trophy grade enum into a fixed-width label for aligned columns
 static const char* GetGradeTag(int32_t grade) {
     switch (grade) {
-        case SCE_NP_TROPHY_GRADE_BRONZE: return "[Bronze]";
-        case SCE_NP_TROPHY_GRADE_SILVER: return "[Silver]";
-        case SCE_NP_TROPHY_GRADE_GOLD:   return "[Gold]  ";
-        default:                         return "[Trophy]";
+        case NP_TROPHY_GRADE_BRONZE: return "[Bronze]";
+        case NP_TROPHY_GRADE_SILVER: return "[Silver]";
+        case NP_TROPHY_GRADE_GOLD:   return "[Gold]  ";
+        default:                     return "[Trophy]";
     }
 }
 
-// Renders the complete GoldHEN-style centered window onto the current frame buffer
 static void RenderMenuOverlay(uint32_t* fb, uint32_t pitch, uint32_t w, uint32_t h) {
-    // 32-bit ARGB colors (0xAARRGGBB)
-    const uint32_t COL_BG        = 0xE614161D; // Dark slate background
-    const uint32_t COL_HEADER    = 0xFF1F2430; // Slightly lighter header/footer bar
-    const uint32_t COL_BORDER    = 0xFFD4AF37; // Gold border trim
-    const uint32_t COL_HIGHLIGHT = 0xFF2C3548; // Highlight bar behind selected row
-    const uint32_t COL_TEXT      = 0xFFFFFFFF; // White text
-    const uint32_t COL_GOLD      = 0xFFFFD700; // Gold highlighted text
-    const uint32_t COL_DIM       = 0xFFAAAAAA; // Muted grey footer legend text
+    const uint32_t COL_BG        = 0xE614161D;
+    const uint32_t COL_HEADER    = 0xFF1F2430;
+    const uint32_t COL_BORDER    = 0xFFD4AF37;
+    const uint32_t COL_HIGHLIGHT = 0xFF2C3548;
+    const uint32_t COL_TEXT      = 0xFFFFFFFF;
+    const uint32_t COL_GOLD      = 0xFFFFD700;
+    const uint32_t COL_DIM       = 0xFFAAAAAA;
 
-    const int scale = 2; // Scale 8x8 font to 16x16 pixels so it's easy to read on a TV
+    const int scale = 2;
     const int boxW = 920;
     const int boxH = 540;
     const int boxX = ((int)w - boxW) / 2;
     const int boxY = ((int)h - boxH) / 2;
 
-    // 1. Draw outer gold border, background panel, and top header bar
     DrawRect(fb, pitch, w, h, boxX - 2, boxY - 2, boxW + 4, boxH + 4, COL_BORDER);
     DrawRect(fb, pitch, w, h, boxX, boxY, boxW, boxH, COL_BG);
     DrawRect(fb, pitch, w, h, boxX, boxY, boxW, 56, COL_HEADER);
 
-    // 2. Draw header text with game title and locked count
     char headerText[160];
     snprintf(headerText, sizeof(headerText), "TROPHY UNLOCKER | %s (%d Locked)", g_gameTitle, g_lockedCount);
     DrawText(fb, pitch, w, h, boxX + 20, boxY + 20, headerText, COL_GOLD, scale);
 
-    // 3. Draw up to MAX_VISIBLE_ROWS locked trophies starting from g_scrollOffset
     int listY = boxY + 76;
     if (g_lockedCount == 0) {
         DrawText(fb, pitch, w, h, boxX + 24, listY + 40, "All trophies are already unlocked!", COL_TEXT, scale);
@@ -463,7 +471,6 @@ static void RenderMenuOverlay(uint32_t* fb, uint32_t pitch, uint32_t w, uint32_t
             LockedTrophyItem* item = &g_lockedList[idx];
             int rowY = listY + (row * 32);
 
-            // Draw highlight bar behind whichever trophy the cursor is currently on
             if (idx == g_cursorIndex) {
                 DrawRect(fb, pitch, w, h, boxX + 10, rowY - 4, boxW - 20, 28, COL_HIGHLIGHT);
             }
@@ -475,7 +482,6 @@ static void RenderMenuOverlay(uint32_t* fb, uint32_t pitch, uint32_t w, uint32_t
                      GetGradeTag(item->grade),
                      item->name);
 
-            // Truncate long names with "..." so text never overflows the right edge
             if (strlen(line) > 53) {
                 line[50] = '.';
                 line[51] = '.';
@@ -488,7 +494,6 @@ static void RenderMenuOverlay(uint32_t* fb, uint32_t pitch, uint32_t w, uint32_t
         }
     }
 
-    // 4. Draw bottom footer bar with button instructions
     DrawRect(fb, pitch, w, h, boxX, boxY + boxH - 52, boxW, 52, COL_HEADER);
     DrawText(fb, pitch, w, h, boxX + 20, boxY + boxH - 34,
              "[X] Toggle   [Square] All/None   [Triangle] Unlock   [O] Close", COL_DIM, scale);
@@ -497,16 +502,11 @@ static void RenderMenuOverlay(uint32_t* fb, uint32_t pitch, uint32_t w, uint32_t
 // ============================================================================
 // STEP 4: MENU INPUT NAVIGATION
 // ============================================================================
-
-// Processes controller button presses while the menu is open.
-// Uses edge detection (buttons & ~prevButtons) so holding a button down doesn't
-// scroll or toggle 60 times per second.
 static void HandleMenuInput(uint32_t buttons) {
     static uint32_t prevButtons = 0;
     uint32_t newlyPressed = buttons & ~prevButtons;
     prevButtons = buttons;
 
-    // Circle closes the menu without unlocking anything
     if (newlyPressed & ORBIS_PAD_BUTTON_CIRCLE) {
         g_menuOpen = false;
         return;
@@ -515,16 +515,12 @@ static void HandleMenuInput(uint32_t buttons) {
     if (g_lockedCount <= 0) return;
 
     if (newlyPressed & ORBIS_PAD_BUTTON_UP) {
-        // Move cursor up (wraps around to bottom)
         g_cursorIndex = (g_cursorIndex > 0) ? (g_cursorIndex - 1) : (g_lockedCount - 1);
     } else if (newlyPressed & ORBIS_PAD_BUTTON_DOWN) {
-        // Move cursor down (wraps around to top)
         g_cursorIndex = (g_cursorIndex + 1) % g_lockedCount;
     } else if (newlyPressed & ORBIS_PAD_BUTTON_CROSS) {
-        // Toggle [X] checkbox on highlighted trophy
         g_lockedList[g_cursorIndex].selected = !g_lockedList[g_cursorIndex].selected;
     } else if (newlyPressed & ORBIS_PAD_BUTTON_SQUARE) {
-        // If any trophy is unchecked, check all; otherwise uncheck all
         bool anyUnselected = false;
         for (int i = 0; i < g_lockedCount; i++) {
             if (!g_lockedList[i].selected) {
@@ -536,12 +532,10 @@ static void HandleMenuInput(uint32_t buttons) {
             g_lockedList[i].selected = anyUnselected;
         }
     } else if (newlyPressed & ORBIS_PAD_BUTTON_TRIANGLE) {
-        // Close menu immediately and signal BackgroundThread to unlock selected items
         g_menuOpen = false;
         g_startUnlock = true;
     }
 
-    // Adjust scroll window so the highlighted row stays visible on screen
     if (g_cursorIndex < g_scrollOffset) {
         g_scrollOffset = g_cursorIndex;
     } else if (g_cursorIndex >= g_scrollOffset + MAX_VISIBLE_ROWS) {
@@ -551,11 +545,7 @@ static void HandleMenuInput(uint32_t buttons) {
 
 // ============================================================================
 // STEP 5: HOOK IMPLEMENTATIONS
-// HOOK_CONTINUE calls Sony's original function so the game behaves normally,
-// while letting us inspect/modify inputs or outputs before or after.
 // ============================================================================
-
-// Captures the trophy context handle when the game creates it at startup
 int32_t sceNpTrophyCreateContext_hook(int32_t* context, int32_t userId, uint32_t serviceLabel, uint64_t options) {
     int32_t res = HOOK_CONTINUE(sceNpTrophyCreateContext, int32_t (*)(int32_t*, int32_t, uint32_t, uint64_t), context, userId, serviceLabel, options);
     if (res >= 0 && context != NULL && *context != TROPHY_INVALID_CONTEXT) {
@@ -564,7 +554,6 @@ int32_t sceNpTrophyCreateContext_hook(int32_t* context, int32_t userId, uint32_t
     return res;
 }
 
-// Backup capture when the game registers its trophy context
 int32_t sceNpTrophyRegisterContext_hook(int32_t context, int32_t handle, uint64_t options) {
     if (context != TROPHY_INVALID_CONTEXT) {
         __atomic_store_n(&g_context, context, __ATOMIC_SEQ_CST);
@@ -572,15 +561,13 @@ int32_t sceNpTrophyRegisterContext_hook(int32_t context, int32_t handle, uint64_
     return HOOK_CONTINUE(sceNpTrophyRegisterContext, int32_t (*)(int32_t, int32_t, uint64_t), context, handle, options);
 }
 
-// Backup capture if the game queries game trophy info
-int32_t sceNpTrophyGetGameInfo_hook(int32_t context, int32_t handle, void* details, void* data) {
+int32_t sceNpTrophyGetGameInfo_hook(int32_t context, int32_t handle, CustomNpTrophyGameDetails* details, CustomNpTrophyGameData* data) {
     if (context != TROPHY_INVALID_CONTEXT) {
         __atomic_store_n(&g_context, context, __ATOMIC_SEQ_CST);
     }
-    return HOOK_CONTINUE(sceNpTrophyGetGameInfo, int32_t (*)(int32_t, int32_t, void*, void*), context, handle, details, data);
+    return HOOK_CONTINUE(sceNpTrophyGetGameInfo, int32_t (*)(int32_t, int32_t, CustomNpTrophyGameDetails*, CustomNpTrophyGameData*), context, handle, details, data);
 }
 
-// Backup capture if the game checks trophy unlock states
 int32_t sceNpTrophyGetTrophyUnlockState_hook(int32_t context, int32_t handle, void* flags, void* count) {
     if (context != TROPHY_INVALID_CONTEXT) {
         __atomic_store_n(&g_context, context, __ATOMIC_SEQ_CST);
@@ -588,7 +575,6 @@ int32_t sceNpTrophyGetTrophyUnlockState_hook(int32_t context, int32_t handle, vo
     return HOOK_CONTINUE(sceNpTrophyGetTrophyUnlockState, int32_t (*)(int32_t, int32_t, void*, void*), context, handle, flags, count);
 }
 
-// Clears our saved context if the game shuts down its trophy system
 int32_t sceNpTrophyDestroyContext_hook(int32_t context) {
     if (context == __atomic_load_n(&g_context, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&g_context, TROPHY_INVALID_CONTEXT, __ATOMIC_SEQ_CST);
@@ -596,10 +582,6 @@ int32_t sceNpTrophyDestroyContext_hook(int32_t context) {
     return HOOK_CONTINUE(sceNpTrophyDestroyContext, int32_t (*)(int32_t), context);
 }
 
-// Intercepts controller polling every frame:
-// 1. Checks if the user pressed the custom menu toggle hotkey (e.g., L3 + R3).
-// 2. While the menu is open, routes buttons to HandleMenuInput() and zeroes out
-//    pData->buttons so the game ignores controller presses until the menu closes.
 int32_t scePadReadState_hook(int32_t handle, OrbisPadData* pData) {
     int32_t res = HOOK_CONTINUE(scePadReadState, int32_t (*)(int32_t, OrbisPadData*), handle, pData);
     if (res == 0 && pData != NULL) {
@@ -621,14 +603,12 @@ int32_t scePadReadState_hook(int32_t handle, OrbisPadData* pData) {
 
         if (g_menuOpen) {
             HandleMenuInput(pData->buttons);
-            pData->buttons = 0; // Block game from seeing button presses while menu is open
+            pData->buttons = 0;
         }
     }
     return res;
 }
 
-// Intercepts VideoOut buffer registration at game boot to record the memory pointers
-// and dimensions (width, height, pitch) of the game's display framebuffers.
 int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t startIndex, void* const* addresses,
                                         int32_t bufferNum, const OrbisVideoOutBufferAttribute* attribute) {
     int32_t res = HOOK_CONTINUE(sceVideoOutRegisterBuffers,
@@ -654,8 +634,6 @@ int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t startIndex, void
     return res;
 }
 
-// Called right before the PS4 flips a completed frame buffer onto the TV.
-// If g_menuOpen is true, we draw our menu pixels onto that buffer right before display.
 int32_t sceVideoOutSubmitFlip_hook(int32_t handle, int32_t bufferIndex, int32_t flipMode, int64_t flipArg) {
     if (g_menuOpen && bufferIndex >= 0 && bufferIndex < MAX_FRAMEBUFFERS && g_buffers[bufferIndex].valid) {
         RenderMenuOverlay((uint32_t*)g_buffers[bufferIndex].address,
@@ -671,9 +649,6 @@ int32_t sceVideoOutSubmitFlip_hook(int32_t handle, int32_t bufferIndex, int32_t 
 // ============================================================================
 // STEP 6: ASYNCHRONOUS BACKGROUND WORKER THREAD
 // ============================================================================
-
-// Runs on BackgroundThread (never on the render/pad thread) so that unlocking
-// multiple trophies never freezes or stutters the game.
 static void UnlockSelectedTrophies(void) {
     int32_t ctx = DetectActiveTrophyContext();
     if (ctx == TROPHY_INVALID_CONTEXT) {
@@ -705,7 +680,7 @@ static void UnlockSelectedTrophies(void) {
             int32_t res = sceNpTrophyUnlockTrophy(ctx, myHandle, g_lockedList[i].id, &platId);
             if (res >= 0) {
                 unlockedCount++;
-                sceKernelUsleep(200000); // 200ms pause so PS4 trophy banners pop smoothly
+                sceKernelUsleep(200000);
             }
         }
 
@@ -716,8 +691,6 @@ static void UnlockSelectedTrophies(void) {
     }
 }
 
-// Entry point for our background thread created in module_start().
-// Loads the INI config once, then waits for g_startUnlock to become true.
 void* BackgroundThread(void* arg) {
     LoadOrCreateConfig();
 
@@ -726,21 +699,17 @@ void* BackgroundThread(void* arg) {
             g_startUnlock = false;
             UnlockSelectedTrophies();
         }
-        sceKernelUsleep(100000); // Sleep 100ms between checks to use ~0% CPU
+        sceKernelUsleep(100000);
     }
     return NULL;
 }
 
 // ============================================================================
-// STEP 7: MODULE ENTRY & EXIT (PS4 PRX LIFECYCLE)
+// STEP 7: MODULE ENTRY & EXIT
 // ============================================================================
-
-// Called automatically by GoldHEN when the PRX plugin loads into the game process.
 int32_t attr_module_hidden module_start(size_t argc, const void* args) {
-    // Ensure libSceNpTrophy.sprx is loaded in memory before placing hooks on it
     sceSysmoduleLoadModule(ORBIS_SYSMODULE_NP_TROPHY);
 
-    // Install all function detours
     HOOK(sceNpTrophyCreateContext);
     HOOK(sceNpTrophyRegisterContext);
     HOOK(sceNpTrophyGetGameInfo);
@@ -750,18 +719,14 @@ int32_t attr_module_hidden module_start(size_t argc, const void* args) {
     HOOK(sceVideoOutRegisterBuffers);
     HOOK(sceVideoOutSubmitFlip);
 
-    // Start our background worker thread
     scePthreadCreate(&g_pollThread, NULL, BackgroundThread, NULL, "TrophyUnlockerBG");
     return 0;
 }
 
-// Called automatically by GoldHEN when the game closes or the plugin unloads.
-// Must unhook all functions and join threads cleanly so the game doesn't crash on exit.
 int32_t attr_module_hidden module_stop(size_t argc, const void* args) {
     __atomic_store_n(&g_abort, 1, __ATOMIC_SEQ_CST);
     g_menuOpen = false;
 
-    // Remove all function detours
     UNHOOK(sceNpTrophyCreateContext);
     UNHOOK(sceNpTrophyRegisterContext);
     UNHOOK(sceNpTrophyGetGameInfo);
@@ -771,7 +736,6 @@ int32_t attr_module_hidden module_stop(size_t argc, const void* args) {
     UNHOOK(sceVideoOutRegisterBuffers);
     UNHOOK(sceVideoOutSubmitFlip);
 
-    // Wait for background thread to exit before unloading PRX memory
     if (g_pollThread != NULL) {
         scePthreadJoin(g_pollThread, NULL);
         g_pollThread = NULL;
