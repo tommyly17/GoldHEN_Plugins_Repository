@@ -73,6 +73,10 @@ int32_t sceNpTrophyDestroyHandle(int32_t handle);
 int32_t sceNpTrophyGetGameInfo(int32_t context, int32_t handle, CustomNpTrophyGameDetails* details, CustomNpTrophyGameData* data);
 int32_t sceNpTrophyGetTrophyInfo(int32_t context, int32_t handle, int32_t trophyId, CustomNpTrophyDetails* details, CustomNpTrophyData* data);
 int32_t sceNpTrophyUnlockTrophy(int32_t context, int32_t handle, int32_t trophyId, int32_t* platinumId);
+int32_t sceNpTrophyCreateContext(int32_t* context, int32_t userId, uint32_t serviceLabel, uint64_t options);
+int32_t sceNpTrophyRegisterContext(int32_t context, int32_t handle, uint64_t options);
+int32_t sceNpTrophyGetTrophyUnlockState(int32_t context, int32_t handle, void* flags, void* count);
+int32_t sceNpTrophyDestroyContext(int32_t context);
 
 // ============================================================================
 // CONFIGURATION & CONSTANTS
@@ -618,7 +622,7 @@ int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t startIndex, void
     if (res >= 0 && addresses != NULL && attribute != NULL) {
         g_fbWidth = attribute->width;
         g_fbHeight = attribute->height;
-        g_fbPitch = attribute->pitchInPixel;
+        g_fbPitch = attribute->pitch;
 
         for (int32_t i = 0; i < bufferNum; i++) {
             int32_t idx = startIndex + i;
@@ -626,7 +630,7 @@ int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t startIndex, void
                 g_buffers[idx].address = addresses[i];
                 g_buffers[idx].width = attribute->width;
                 g_buffers[idx].height = attribute->height;
-                g_buffers[idx].pitch = attribute->pitchInPixel;
+                g_buffers[idx].pitch = attribute->pitch;
                 g_buffers[idx].valid = (addresses[i] != NULL);
             }
         }
