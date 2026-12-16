@@ -67,6 +67,19 @@ typedef struct {
     uint64_t timestamp;
 } CustomNpTrophyData;
 
+// Exact binary layout of Sony's SceVideoOutBufferAttribute
+typedef struct {
+    int32_t pixelFormat;
+    int32_t tilingMode;
+    int32_t aspectRatio;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitchInPixel;
+    uint32_t option;
+    uint32_t reserved0;
+    uint64_t reserved1;
+} CustomVideoOutBufferAttribute;
+
 // Direct prototypes for libSceNpTrophy.sprx exports
 int32_t sceNpTrophyCreateHandle(int32_t* handle);
 int32_t sceNpTrophyDestroyHandle(int32_t handle);
@@ -614,15 +627,15 @@ int32_t scePadReadState_hook(int32_t handle, OrbisPadData* pData) {
 }
 
 int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t startIndex, void* const* addresses,
-                                        int32_t bufferNum, const OrbisVideoOutBufferAttribute* attribute) {
+                                        int32_t bufferNum, const CustomVideoOutBufferAttribute* attribute) {
     int32_t res = HOOK_CONTINUE(sceVideoOutRegisterBuffers,
-        int32_t (*)(int32_t, int32_t, void* const*, int32_t, const OrbisVideoOutBufferAttribute*),
+        int32_t (*)(int32_t, int32_t, void* const*, int32_t, const CustomVideoOutBufferAttribute*),
         handle, startIndex, addresses, bufferNum, attribute);
 
     if (res >= 0 && addresses != NULL && attribute != NULL) {
         g_fbWidth = attribute->width;
         g_fbHeight = attribute->height;
-        g_fbPitch = attribute->pitch;
+        g_fbPitch = attribute->pitchInPixel;
 
         for (int32_t i = 0; i < bufferNum; i++) {
             int32_t idx = startIndex + i;
@@ -630,7 +643,7 @@ int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t startIndex, void
                 g_buffers[idx].address = addresses[i];
                 g_buffers[idx].width = attribute->width;
                 g_buffers[idx].height = attribute->height;
-                g_buffers[idx].pitch = attribute->pitch;
+                g_buffers[idx].pitch = attribute->pitchInPixel;
                 g_buffers[idx].valid = (addresses[i] != NULL);
             }
         }
