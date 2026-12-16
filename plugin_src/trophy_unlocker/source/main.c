@@ -35,8 +35,6 @@
 // ============================================================================
 int32_t sceNpTrophyCreateContext(int32_t* context, int32_t userId, uint32_t serviceLabel, uint64_t options);
 int32_t sceNpTrophyRegisterContext(int32_t context, int32_t handle, uint64_t options);
-int32_t sceNpTrophyGetGameInfo(int32_t context, int32_t handle, void* details, void* data);
-int32_t sceNpTrophyGetTrophyUnlockState(int32_t context, int32_t handle, void* flags, void* count);
 int32_t sceNpTrophyDestroyContext(int32_t context);
 int32_t sceNpTrophyCreateHandle(int32_t* handle);
 int32_t sceNpTrophyDestroyHandle(int32_t handle);
@@ -148,9 +146,12 @@ static int32_t FindActiveContextFallback(void) {
     *(size_t*)details = 1184; // Expected sizeof(SceNpTrophyGameDetails)
     *(size_t*)data = 32;      // Expected sizeof(SceNpTrophyGameData)
 
+    typedef int32_t (*GetGameInfoFn)(int32_t, int32_t, void*, void*);
+    GetGameInfoFn getGameInfo = (GetGameInfoFn)(void*)sceNpTrophyGetGameInfo;
+
     int32_t found = TROPHY_INVALID_CONTEXT;
     for (int32_t candidate = 0; candidate < 16; candidate++) {
-        if (sceNpTrophyGetGameInfo(candidate, handle, details, data) >= 0) {
+        if (getGameInfo(candidate, handle, details, data) >= 0) {
             found = candidate;
             __atomic_store_n(&g_context, found, __ATOMIC_SEQ_CST);
             break;
